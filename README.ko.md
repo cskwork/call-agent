@@ -1,6 +1,6 @@
 # call-agent
 
-릴리스 준비: **v0.4.0** ([VERSION](./VERSION), [변경 이력](./docs/changelog/changelog-2026-10-28.md)).
+최신 릴리스: **v0.4.1** ([VERSION](./VERSION), [변경 이력](./docs/changelog/changelog-2026-11-30.md)).
 
 **한국어** · [English](./README.md)
 
