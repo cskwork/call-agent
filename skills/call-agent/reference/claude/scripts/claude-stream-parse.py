@@ -7,12 +7,12 @@ import argparse
 import codecs
 import json
 import os
-import select
 import signal
 import subprocess
 import sys
-import time
 from typing import Any
+
+from stream_io import StreamTimeout, read_stream, start_process, terminate_process
 
 
 def parse_event(line: str) -> dict[str, Any] | None:
@@ -26,32 +26,6 @@ def parse_event(line: str) -> dict[str, Any] | None:
                 return item
         return None
     return value if isinstance(value, dict) else None
-
-
-def terminate_process(process: subprocess.Popen[bytes] | None) -> None:
-    if process is None or process.poll() is not None:
-        return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        try:
-            process.terminate()
-        except ProcessLookupError:
-            return
-    try:
-        process.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-        try:
-            process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            pass
 
 
 def emit_progress(label: str, event: dict[str, Any], seen_tool_ids: set[str]) -> None:
@@ -78,16 +52,25 @@ def emit_progress(label: str, event: dict[str, Any], seen_tool_ids: set[str]) ->
 
 
 def main() -> int:
+    if os.name == "nt":
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("--label", required=True)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--idle-timeout", type=int, default=180)
     parser.add_argument("--exec", dest="exec_mode", action="store_true",
                         help="Spawn the command after '--' in its own session (stdin=/dev/null).")
+    parser.add_argument("--prompt-stdin", action="store_true",
+                        help="Forward stdin to the command as a prompt.")
     parser.add_argument("cmd", nargs=argparse.REMAINDER)
     args = parser.parse_args()
 
+    if args.prompt_stdin and not args.exec_mode:
+        parser.error("--prompt-stdin requires --exec")
+
     process: subprocess.Popen[bytes] | None = None
+    job = None
     if args.exec_mode:
         cmd = list(args.cmd)
         if cmd and cmd[0] == "--":
@@ -97,13 +80,12 @@ def main() -> int:
             return 2
         env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
         try:
-            process = subprocess.Popen(
+            process, job = start_process(
                 cmd,
-                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=None,
                 env=env,
-                start_new_session=True,
+                input_data=sys.stdin.buffer.read() if args.prompt_stdin else None,
             )
         except OSError as exc:
             print(f"[{args.label}] failed to launch command: {exc}", file=sys.stderr)
@@ -119,19 +101,12 @@ def main() -> int:
     else:
         fd = sys.stdin.fileno()
 
-    os.set_blocking(fd, False)
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    start = time.monotonic()
-    last_activity = start
-    deadline = start + max(1, args.timeout)
-    idle_limit = max(1, args.idle_timeout) if args.idle_timeout > 0 else 0
 
     buffer = ""
     final_event: dict[str, Any] | None = None
     fallback_text_lines: list[str] = []
     seen_tool_ids: set[str] = set()
-    timed_out = False
-    stalled = False
 
     def process_lines(text: str) -> None:
         nonlocal final_event
@@ -150,76 +125,19 @@ def main() -> int:
                 final_event = event
 
     try:
-        while True:
-            now = time.monotonic()
-            if now >= deadline:
-                timed_out = True
-                print(f"[{args.label}] timeout after {args.timeout}s", file=sys.stderr, flush=True)
-                terminate_process(process)
-                break
-            if idle_limit and (now - last_activity) >= idle_limit:
-                stalled = True
-                print(f"[{args.label}] stalled idle={int(now - last_activity)}s", file=sys.stderr, flush=True)
-                terminate_process(process)
-                break
-
-            ready, _, _ = select.select([fd], [], [], 0.25)
-            if not ready:
-                if process is not None and process.poll() is not None:
-                    # Drain any remaining buffered bytes after child exits
-                    try:
-                        chunk = os.read(fd, 8192)
-                    except BlockingIOError:
-                        chunk = b""
-                    if chunk:
-                        last_activity = time.monotonic()
-                        buffer += decoder.decode(chunk, final=False)
-                        if "\n" in buffer:
-                            head, buffer = buffer.rsplit("\n", 1)
-                            process_lines(head)
-                        continue
-                    buffer += decoder.decode(b"", final=True)
-                    if buffer:
-                        process_lines(buffer)
-                    break
-                continue
-
-            try:
-                chunk = os.read(fd, 8192)
-            except BlockingIOError:
-                continue
-            if not chunk:
-                buffer += decoder.decode(b"", final=True)
-                if buffer:
-                    process_lines(buffer)
-                if process is not None and process.poll() is None:
-                    now = time.monotonic()
-                    rem_total = max(0.0, deadline - now)
-                    rem_idle = max(0.0, idle_limit - (now - last_activity)) if idle_limit else rem_total
-                    wait_limit = min(rem_total, rem_idle)
-                    try:
-                        process.wait(timeout=wait_limit)
-                    except subprocess.TimeoutExpired:
-                        if rem_total <= rem_idle:
-                            timed_out = True
-                            print(f"[{args.label}] timeout after {args.timeout}s", file=sys.stderr, flush=True)
-                        else:
-                            stalled = True
-                            print(f"[{args.label}] stalled idle={int(time.monotonic() - last_activity)}s", file=sys.stderr, flush=True)
-                        terminate_process(process)
-                break
-            last_activity = time.monotonic()
+        for chunk in read_stream(fd, process, max(1, args.timeout), max(0, args.idle_timeout)):
             buffer += decoder.decode(chunk, final=False)
             if "\n" in buffer:
                 head, buffer = buffer.rsplit("\n", 1)
                 process_lines(head)
+        buffer += decoder.decode(b"", final=True)
+        if buffer:
+            process_lines(buffer)
+    except StreamTimeout as error:
+        print(f"[{args.label}] {error}", file=sys.stderr, flush=True)
+        return error.exit_code
     finally:
-        terminate_process(process)
-
-    if timed_out:
-        return 124
-    if stalled:
-        return 3
+        terminate_process(process, job)
 
     raw_rc = process.returncode if process is not None else 0
     proc_rc = (128 - raw_rc) if (raw_rc is not None and raw_rc < 0) else (raw_rc or 0)

@@ -43,7 +43,7 @@ cannot initialize its Bash session. It uses a small model call and may incur a s
 ./scripts/claude-implement.sh - < /path/to/brief.md
 ```
 
-The wrapper runs both preflights, clears `CLAUDECODE`, closes stdin on `claude`, and gives Claude normal `acceptEdits` permissions in the current workspace while streaming tool progress to stderr. It does not commit, push, or deploy unless the task explicitly requests that action.
+The wrapper runs both preflights, clears `CLAUDECODE`, sends the brief on stdin and closes it after the brief, and gives Claude normal `acceptEdits` permissions in the current workspace while streaming tool progress to stderr. It does not commit, push, or deploy unless the task explicitly requests that action.
 
 Tune execution without weakening permissions:
 - `CLAUDE_MODEL` (default `opus`, e.g. `claude-opus-5-5`)
@@ -84,7 +84,7 @@ standard permission checks enabled.
 
 Underlying call streams `--verbose --output-format stream-json --include-partial-messages`
 with `CLAUDE_PLAN_EFFORT` -> `CLAUDE_EFFORT` -> `medium`, `--permission-mode dontAsk`,
-`--tools Read,Grep,Glob`, `< /dev/null`, and bounded timeout/stall detection
+`--tools Read,Grep,Glob`, the brief on stdin, and bounded timeout/stall detection
 (`CLAUDE_PLAN_TIMEOUT_SECONDS` default `300`, `CLAUDE_PLAN_IDLE_SECONDS` default `120`).
 
 ## Code review (read-only, diff-aware, bounded)

@@ -94,6 +94,9 @@ claude() {
           for arg in "$@"; do
             printf 'ARG=%s\n' "$arg" >>"$MCP_TEST_LOG"
           done
+          while IFS= read -r line; do
+            printf 'PROMPT=%s\n' "$line" >>"$MCP_TEST_LOG"
+          done
           ;;
       esac
       ;;
@@ -180,16 +183,16 @@ else
 fi
 
 # L1l — effort defaults to medium, honors CLAUDE_EFFORT and per-wrapper overrides,
-#       plus --prompt-file, stdin '-', CLAUDE_ADD_DIRS, CLAUDE_SKIP_MCP=1, and '--' prompt guard.
+#       plus --prompt-file, stdin '-', CLAUDE_ADD_DIRS, CLAUDE_SKIP_MCP=1, and prompt delivery over stdin.
 : >"$MCP_TEST_LOG"
 if env -u CLAUDE_EFFORT -u CLAUDE_IMPLEMENT_EFFORT -u CLAUDE_PLAN_EFFORT -u CLAUDE_SKIP_MCP -u CLAUDE_ADD_DIRS \
    "$SCRIPT_DIR/scripts/claude-implement.sh" test >/dev/null 2>&1 \
    && grep -Fqx -- 'ARG=--effort' "$MCP_TEST_LOG" \
    && grep -Fqx -- 'ARG=medium' "$MCP_TEST_LOG" \
-   && grep -Fqx -- 'ARG=--' "$MCP_TEST_LOG"; then
-  note "L1l ok: claude-implement.sh defaults effort to medium and separates prompt with --"
+   && grep -Fqx -- 'PROMPT=test' "$MCP_TEST_LOG"; then
+  note "L1l ok: claude-implement.sh defaults effort to medium and sends the prompt over stdin"
 else
-  fail "L1l: claude-implement.sh default effort or -- separator check failed"
+  fail "L1l: claude-implement.sh default effort or prompt delivery failed"
 fi
 : >"$MCP_TEST_LOG"
 if CLAUDE_EFFORT=low CLAUDE_IMPLEMENT_EFFORT=high CLAUDE_SKIP_MCP=1 CLAUDE_ADD_DIRS="/tmp/a:/tmp/b" \
@@ -198,7 +201,7 @@ if CLAUDE_EFFORT=low CLAUDE_IMPLEMENT_EFFORT=high CLAUDE_SKIP_MCP=1 CLAUDE_ADD_D
    && grep -Fqx -- 'ARG=--strict-mcp-config' "$MCP_TEST_LOG" \
    && grep -Fqx -- 'ARG=/tmp/a' "$MCP_TEST_LOG" \
    && grep -Fqx -- 'ARG=/tmp/b' "$MCP_TEST_LOG" \
-   && grep -Fqx -- 'ARG=--- leading dash brief' "$MCP_TEST_LOG"; then
+   && grep -Fqx -- 'PROMPT=--- leading dash brief' "$MCP_TEST_LOG"; then
   note "L1l ok: claude-implement.sh honors effort override, stdin '-', CLAUDE_SKIP_MCP, CLAUDE_ADD_DIRS, leading-dash prompt"
 else
   fail "L1l: claude-implement.sh flags/env mismatch"
@@ -208,7 +211,7 @@ printf 'prompt from file\nline 2\n' >"$BRIEF_TMP"
 : >"$MCP_TEST_LOG"
 if CLAUDE_PLAN_EFFORT=low "$SCRIPT_DIR/scripts/claude-plan.sh" --prompt-file "$BRIEF_TMP" >/dev/null 2>&1 \
    && grep -Fqx -- 'ARG=low' "$MCP_TEST_LOG" \
-   && grep -Fqx -- 'ARG=prompt from file' "$MCP_TEST_LOG"; then
+   && grep -Fqx -- 'PROMPT=prompt from file' "$MCP_TEST_LOG"; then
   note "L1l ok: claude-plan.sh honors --prompt-file and CLAUDE_PLAN_EFFORT"
 else
   fail "L1l: claude-plan.sh --prompt-file or CLAUDE_PLAN_EFFORT failed"

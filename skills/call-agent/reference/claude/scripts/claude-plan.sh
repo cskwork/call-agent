@@ -70,7 +70,7 @@ exec python3 "$SCRIPT_DIR/claude-stream-parse.py" \
   --label claude-plan \
   --timeout "${CLAUDE_PLAN_TIMEOUT_SECONDS:-300}" \
   --idle-timeout "${CLAUDE_PLAN_IDLE_SECONDS:-120}" \
-  --exec -- \
+  --prompt-stdin --exec -- \
   "${CLAUDE_CMD[@]}" -p --print \
   --verbose \
   --model "${CLAUDE_MODEL:-opus}" \
@@ -83,5 +83,4 @@ exec python3 "$SCRIPT_DIR/claude-stream-parse.py" \
   --include-partial-messages \
   --no-session-persistence \
   --add-dir "$PWD" \
-  --append-system-prompt "$SYS" \
-  -- "$PROMPT"
+  --append-system-prompt "$SYS" <<< "$PROMPT"

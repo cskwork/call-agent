@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -20,19 +20,24 @@ sys.argv = [sys.argv[0]]
 
 
 class ClaudeReviewStreamTest(unittest.TestCase):
-    def invoke(self, mode: str, *, max_diff_bytes: int = 10_000, timeout_seconds: int = 3, extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], Path]:
+    def invoke(self, mode: str, *, max_diff_bytes: int = 10_000, timeout_seconds: int = 3, extra_env: dict[str, str] | None = None, instructions: str = "Review this change") -> tuple[subprocess.CompletedProcess[str], Path]:
         self.assertIsNotNone(RUNNER)
         temp_dir = Path(tempfile.mkdtemp(prefix="claude-review-test."))
         self.addCleanup(lambda: shutil.rmtree(temp_dir, ignore_errors=True))
         workspace = temp_dir / "workspace"
         workspace.mkdir()
+        (workspace / "subprocess.py").write_text("raise RuntimeError('workspace import')", encoding="utf-8")
         bin_dir = temp_dir / "bin"
         bin_dir.mkdir()
         args_file = temp_dir / "claude-args.json"
         git_log = temp_dir / "git-args.txt"
 
         (bin_dir / "git").write_text(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CLAUDE_REVIEW_TEST_GIT_LOG\"\nprintf '%s\\n' 'diff --git a/example.txt b/example.txt'\nprintf '%s\\n' '+changed'\n",
+            "import os, sys\n"
+            "with open(os.environ['CLAUDE_REVIEW_TEST_GIT_LOG'], 'a', encoding='utf-8') as log:\n"
+            "    print(' '.join(sys.argv[1:]), file=log)\n"
+            "print('diff --git a/example.txt b/example.txt')\n"
+            "print('+changed')\n",
             encoding="utf-8",
         )
         (bin_dir / "claude").write_text(
@@ -46,6 +51,9 @@ class ClaudeReviewStreamTest(unittest.TestCase):
 
                 with open(os.environ["CLAUDE_REVIEW_TEST_CLAUDE_ARGS"], "w", encoding="utf-8") as output:
                     json.dump(sys.argv[1:], output)
+                if os.name == "nt":
+                    with open(os.environ["CLAUDE_REVIEW_TEST_STDIN"], "wb") as output:
+                        output.write(sys.stdin.buffer.read())
                 if os.environ["CLAUDE_REVIEW_TEST_MODE"] == "hang":
                     time.sleep(30)
                 print(json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"}}}))
@@ -54,9 +62,6 @@ class ClaudeReviewStreamTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        for executable in (bin_dir / "git", bin_dir / "claude"):
-            executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
-
         environment = os.environ.copy()
         for key in (
             "CLAUDE_MODEL",
@@ -68,7 +73,7 @@ class ClaudeReviewStreamTest(unittest.TestCase):
             environment.pop(key, None)
         environment.update(
             {
-                "PATH": f"{bin_dir}{os.pathsep}{environment['PATH']}",
+                "CLAUDE_REVIEW_TEST_STDIN": str(temp_dir / "review-stdin.txt"),
                 "CLAUDE_REVIEW_TEST_CLAUDE_ARGS": str(args_file),
                 "CLAUDE_REVIEW_TEST_GIT_LOG": str(git_log),
                 "CLAUDE_REVIEW_TEST_MODE": mode,
@@ -79,8 +84,37 @@ class ClaudeReviewStreamTest(unittest.TestCase):
         )
         if extra_env:
             environment.update(extra_env)
+        launch_fixture = """
+import os, runpy, subprocess, sys
+from pathlib import Path
+
+fixtures = Path(sys.argv.pop(1))
+popen = subprocess.Popen
+isfile = os.path.isfile
+
+def fake_isfile(path):
+    return Path(path).name in ("git.exe", "claude.exe") or isfile(path)
+
+def fake_popen(argv, *args, **kwargs):
+    command, *arguments = argv
+    name = Path(command).stem
+    if name in ("git", "claude"):
+        argv = [sys.executable, str(fixtures / name), *arguments]
+    elif command == sys.executable and len(arguments) > 3 and arguments[:2] == ["-I", "-c"] and Path(arguments[3]).stem == "claude":
+        argv = [command, *arguments[:3], sys.executable, str(fixtures / "claude"), *arguments[4:]]
+    return popen(argv, *args, **kwargs)
+
+os.path.isfile = fake_isfile
+subprocess.Popen = fake_popen
+sys.argv.pop(0)
+sys.argv[-1] = Path(sys.argv[-1]).read_text(encoding="utf-8")
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        instruction_path = temp_dir / "instructions.txt"
+        instruction_path.write_text(instructions, encoding="utf-8")
         completed = subprocess.run(
-            [sys.executable, str(RUNNER), str(workspace), "Review this change"],
+            [sys.executable, "-c", launch_fixture, str(bin_dir), str(RUNNER), str(workspace), str(instruction_path)],
             capture_output=True,
             text=True,
             env=environment,
@@ -107,6 +141,15 @@ class ClaudeReviewStreamTest(unittest.TestCase):
         git_calls = (temp_dir / "git-args.txt").read_text(encoding="utf-8").splitlines()
         self.assertEqual(2, len(git_calls))
         self.assertTrue(all("diff" in call and "--no-ext-diff" in call and "--no-textconv" in call for call in git_calls))
+
+    def test_review_keeps_large_prompt_intact(self) -> None:
+        instructions = "detail-" * 7000
+        completed, temp_dir = self.invoke("success", instructions=instructions)
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        args = json.loads((temp_dir / "claude-args.json").read_text(encoding="utf-8"))
+        prompt = (temp_dir / "review-stdin.txt").read_text(encoding="utf-8") if os.name == "nt" else args[-1]
+        self.assertIn(instructions, prompt)
+        self.assertIn("Trusted git diff", prompt)
 
     def test_times_out_without_returning_partial_success(self) -> None:
         completed, _ = self.invoke("hang", timeout_seconds=1)
@@ -149,6 +192,54 @@ class ClaudeReviewStreamTest(unittest.TestCase):
         self.assertEqual(3, completed.returncode)
         self.assertEqual("", completed.stdout)
         self.assertIn("stalled idle=", completed.stderr)
+
+
+class ClaudeStreamParseTest(unittest.TestCase):
+    def invoke(self, *options: str, input_bytes: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+        parser = RUNNER.with_name("claude-stream-parse.py")
+        return subprocess.run(
+            [sys.executable, str(parser), "--label", "test-stream", *options],
+            input=input_bytes, capture_output=True, timeout=12,
+            env={**os.environ, "PYTHONIOENCODING": "cp949" if os.name == "nt" else "utf-8"},
+        )
+
+    def test_reads_stdin_and_flushes_terminal_event_without_a_newline(self) -> None:
+        result = "\uBB38\uD56D \U0001F4DA"
+        event = json.dumps({"type": "result", "result": result}, ensure_ascii=False).encode()
+        completed = self.invoke(input_bytes=event)
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual(result, completed.stdout.decode().strip())
+
+    def test_forwards_large_prompt_without_putting_it_in_argv(self) -> None:
+        payload = b"long brief\n" * 7000
+        command = ("import hashlib,json,sys; "
+                   "print(json.dumps(dict(type='result', result=hashlib.sha256(sys.stdin.buffer.read()).hexdigest())))")
+        completed = self.invoke("--prompt-stdin", "--exec", "--", sys.executable, "-c", command, input_bytes=payload)
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), completed.stdout.decode().strip())
+
+    def test_drains_subprocess_output_and_reports_progress(self) -> None:
+        progress = {"type": "stream_event", "event": {"type": "content_block_start",
+                    "content_block": {"type": "tool_use", "name": "Read"}}}
+        payload = (json.dumps(progress) + "\n" +
+                   json.dumps({"type": "result", "result": "done"})).encode()
+        command = f"import os; os.write(1, {payload!r})"
+        completed = self.invoke("--exec", "--", sys.executable, "-c", command)
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual(b"done", completed.stdout.strip())
+        self.assertIn(b"tool=Read", completed.stderr)
+
+    def test_timeout_and_idle_refuse_partial_success(self) -> None:
+        for timeout, idle, code, reason in ((1, 10, 124, b"timeout"), (10, 1, 3, b"stalled")):
+            with self.subTest(reason=reason):
+                command = "import os,time; os.write(1, b'{\"type\":\"result\",\"result\":\"early\"}\\n'); time.sleep(30)"
+                completed = self.invoke(
+                    "--timeout", str(timeout), "--idle-timeout", str(idle),
+                    "--exec", "--", sys.executable, "-c", command,
+                )
+                self.assertEqual(code, completed.returncode, completed.stderr)
+                self.assertEqual(b"", completed.stdout)
+                self.assertIn(reason, completed.stderr)
 
 
 if __name__ == "__main__":

@@ -6,13 +6,13 @@ from __future__ import annotations
 import codecs
 import json
 import os
-import select
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
+
+from stream_io import StreamTimeout, read_stream, resolve_executable, start_process, terminate_process
 
 
 SYSTEM_PROMPT = """You are a strict, bounded code reviewer. The trusted wrapper has supplied the current git diff. Find correctness, security, and design bugs in that diff or the files it names. Cite file:line and group findings by Critical, Major, and Minor. You may inspect files with Read, Grep, and Glob only. Do not invoke agents, skills, plugins, MCP tools, shells, write-capable tools, external systems, or Git. Review only; do not modify files, commit, push, or deploy. Return a final review after inspection rather than continuing to explore."""
@@ -38,7 +38,7 @@ def env_float(name: str, default: float, minimum: float) -> float:
 
 
 def git_diff(workspace: Path, cached: bool) -> bytes:
-    command = ["git", "diff"]
+    command = [resolve_executable("git"), "diff"]
     if cached:
         command.append("--cached")
     command.extend(["--no-ext-diff", "--no-textconv", "--no-color"])
@@ -91,25 +91,6 @@ def parse_event(line: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def terminate(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is not None:
-        return
-
-    try:
-        os.killpg(process.pid, signal.SIGINT)
-    except (ProcessLookupError, PermissionError):
-        process.send_signal(signal.SIGINT)
-
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            process.kill()
-        process.wait()
-
-
 def append_events(buffer: str, final_event: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
     while "\n" in buffer:
         line, buffer = buffer.split("\n", 1)
@@ -158,58 +139,40 @@ def run_review(workspace: Path, instructions: str, diff: str) -> int:
         prompt,
     ]
     environment = {key: value for key, value in os.environ.items() if key != "CLAUDECODE"}
-    process = subprocess.Popen(
-        command,
-        cwd=workspace,
-        env=environment,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+    input_data = None
+    if os.name == "nt":
+        # The trusted diff can exceed Windows' command-line length limit.
+        del command[-2:]
+        input_data = prompt.encode("utf-8")
+    try:
+        process, job = start_process(
+            command,
+            cwd=workspace,
+            env=environment,
+            input_data=input_data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+    except OSError as error:
+        print(f"[claude-review] failed to launch Claude: {error}", file=sys.stderr)
+        return 127
     assert process.stdout is not None
 
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     buffer = ""
     final_event: dict[str, Any] | None = None
-    now = time.monotonic()
-    deadline = now + timeout_seconds
-    last_activity = now
-    timed_out = False
-    stalled = False
-
     try:
-        while True:
-            now = time.monotonic()
-            if now >= deadline and process.poll() is None:
-                timed_out = True
-                print(f"[claude-review] timeout after {timeout_seconds}s", file=sys.stderr, flush=True)
-                terminate(process)
-            elif (now - last_activity) >= idle_seconds and process.poll() is None:
-                stalled = True
-                print(f"[claude-review] stalled idle={int(now - last_activity)}s", file=sys.stderr, flush=True)
-                terminate(process)
-
-            ready, _, _ = select.select([process.stdout], [], [], 0.25)
-            if ready:
-                chunk = os.read(process.stdout.fileno(), 8192)
-                if chunk:
-                    last_activity = time.monotonic()
-                    buffer += decoder.decode(chunk, final=False)
-                    buffer, final_event = append_events(buffer, final_event)
-
-            if process.poll() is not None:
-                remainder = process.stdout.read()
-                buffer += decoder.decode(remainder, final=True)
-                buffer, final_event = append_events(buffer + "\n", final_event)
-                break
+        for chunk in read_stream(process.stdout.fileno(), process, timeout_seconds, idle_seconds):
+            buffer += decoder.decode(chunk, final=False)
+            buffer, final_event = append_events(buffer, final_event)
+        buffer += decoder.decode(b"", final=True)
+        buffer, final_event = append_events(buffer + "\n", final_event)
+    except StreamTimeout as error:
+        print(f"[claude-review] {error}", file=sys.stderr, flush=True)
+        return error.exit_code
     finally:
-        terminate(process)
+        terminate_process(process, job, grace_signal=signal.SIGINT, grace_seconds=5)
 
-    if timed_out:
-        return 124
-    if stalled:
-        return 3
     if process.returncode != 0:
         print(f"[claude-review] Claude exited with status {process.returncode}", file=sys.stderr)
         return 1
@@ -240,6 +203,9 @@ def run_review(workspace: Path, instructions: str, diff: str) -> int:
 
 
 def main() -> int:
+    if os.name == "nt":
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
     if len(sys.argv) != 3:
         print("usage: claude-review-stream.py <workspace> <review-instructions>", file=sys.stderr)
         return 2
@@ -248,7 +214,7 @@ def main() -> int:
     max_diff_bytes = env_int("CLAUDE_REVIEW_MAX_DIFF_BYTES", 200_000, 1)
     try:
         diff = capture_diff(workspace, max_diff_bytes)
-    except ReviewInputError as error:
+    except (OSError, ReviewInputError) as error:
         print(f"[claude-review] cannot prepare review: {error}", file=sys.stderr)
         return 2
     return run_review(workspace, sys.argv[2], diff)

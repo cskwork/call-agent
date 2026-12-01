@@ -73,7 +73,7 @@ exec python3 "$SCRIPT_DIR/claude-stream-parse.py" \
   --label claude-implement \
   --timeout "${CLAUDE_IMPLEMENT_TIMEOUT_SECONDS:-600}" \
   --idle-timeout "${CLAUDE_IMPLEMENT_IDLE_SECONDS:-180}" \
-  --exec -- \
+  --prompt-stdin --exec -- \
   "${CLAUDE_CMD[@]}" -p --print \
   --verbose \
   --model "${CLAUDE_MODEL:-opus}" \
@@ -85,5 +85,4 @@ exec python3 "$SCRIPT_DIR/claude-stream-parse.py" \
   --include-partial-messages \
   --no-session-persistence \
   --add-dir "$PWD" \
-  --append-system-prompt "$SYS" \
-  -- "$PROMPT"
+  --append-system-prompt "$SYS" <<< "$PROMPT"
