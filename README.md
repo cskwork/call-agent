@@ -2,7 +2,7 @@
 
 [한국어](./README.ko.md) · **English**
 
-Latest release: **v0.4.2** ([VERSION](./VERSION), [changelog](./docs/changelog/changelog-2026-12-01.md)).
+Latest release: **v0.4.3** ([VERSION](./VERSION), [changelog](./docs/changelog/changelog-2026-12-02.md)).
 
 > One-line summary: a single "delegation skill" (`call-agent`) that lets the AI CLI you're currently using (e.g. Claude Code) **automatically hand work off** to another AI CLI (Codex, Antigravity, Kiro, Claude Code, NotebookLM) when the other tool is better at it.
 

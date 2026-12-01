@@ -28,12 +28,15 @@ agy --version
 ## Canonical invocation
 
 ```bash
-agy -p "<PROMPT>" --print-timeout 3m0s 2>&1
+agy -p "<PROMPT>" --print-timeout 30m0s 2>&1
 ```
 
-Always use `-p` (non-interactive). Default timeout 3m, bump to 5m for
-research or image jobs, 10m only for science DB queries that may chain
-many API calls.
+Always use `-p` (non-interactive). **Default timeout 30m** for every request
+(user decision 2026-12-02); never go lower, raise it for jobs that chain many
+calls. A print timeout ends with exit 3 (`DEADLINE_EXCEEDED`) and can return
+nothing at all: a long high-effort prompt gave 0 bytes at 10m. The host shell
+often caps a foreground command at 10m, so run it in the background and write
+stdout and stderr to separate files.
 
 ## Output handling
 
@@ -41,15 +44,15 @@ many API calls.
 
 ```bash
 # Capture
-RESULT=$(agy -p "..." --print-timeout 3m0s 2>&1)
+RESULT=$(agy -p "..." --print-timeout 30m0s 2>&1)
 
 # Persist
-agy -p "..." --print-timeout 5m0s > /tmp/agy-out.md 2>&1
+agy -p "..." --print-timeout 30m0s > /tmp/agy-out.md 2> /tmp/agy-out.err
 
 # Parallel fan-out (two independent prompts)
-agy -p "Q1" --print-timeout 3m0s > /tmp/q1.txt 2>&1 &
+agy -p "Q1" --print-timeout 30m0s > /tmp/q1.txt 2>&1 &
 P1=$!
-agy -p "Q2" --print-timeout 3m0s > /tmp/q2.txt 2>&1 &
+agy -p "Q2" --print-timeout 30m0s > /tmp/q2.txt 2>&1 &
 P2=$!
 wait "$P1" "$P2"
 ```
@@ -59,7 +62,7 @@ wait "$P1" "$P2"
 ```bash
 agy -p "Generate a polished hero image of a matte ceramic mug on a wood desk. Save the final PNG to /abs/path/hero.png" \
     --dangerously-skip-permissions \
-    --print-timeout 5m0s
+    --print-timeout 30m0s
 ```
 
 `agy` does not create an artifact dir for you. You must put the absolute
@@ -71,7 +74,7 @@ target path in the prompt and confirm the file exists afterward.
 agy -p "Review the code in this repo and answer X" \
     --add-dir "$(pwd)" \
     --add-dir /other/repo \
-    --print-timeout 5m0s
+    --print-timeout 30m0s
 ```
 
 Repeat `--add-dir` per directory.

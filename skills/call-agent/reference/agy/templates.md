@@ -70,7 +70,7 @@ Return:
 ## T6 — Follow-up on prior conversation
 
 ```bash
-agy -c -p "<FOLLOW-UP QUESTION>" --print-timeout 3m0s
+agy -c -p "<FOLLOW-UP QUESTION>" --print-timeout 30m0s
 ```
 
 Use `-c` only when the prior turn is materially needed. Otherwise start

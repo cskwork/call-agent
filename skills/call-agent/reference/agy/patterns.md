@@ -8,7 +8,7 @@ Use when the user asks for current/live info that needs Google Search.
 
 ```bash
 agy -p "Research <TOPIC>. Include: 1) summary, 2) 3-5 key sources with URLs, 3) anything contradicted across sources. Cite inline." \
-    --print-timeout 5m0s
+    --print-timeout 30m0s
 ```
 
 Output: markdown with inline citations. Capture to file if downstream
@@ -22,7 +22,7 @@ output path in the prompt.
 ```bash
 agy -p "Generate <SUBJECT> with <STYLE>. Save the final PNG to /abs/path/<name>.png" \
     --dangerously-skip-permissions \
-    --print-timeout 5m0s
+    --print-timeout 30m0s
 
 # verify
 test -s /abs/path/<name>.png || echo "agy did not save the image" >&2
@@ -42,7 +42,7 @@ agy -p "Review this for correctness, security, and design. Be terse and concrete
 
 \`\`\`python
 $CODE
-\`\`\`" --print-timeout 3m0s
+\`\`\`" --print-timeout 30m0s
 ```
 
 Surface the response verbatim. Do not interpret it as the final verdict
@@ -55,15 +55,15 @@ allele frequency of <variant>?"
 
 ```bash
 agy -p "Query <DB> for <QUESTION>. Report exact values, source URL, and access date." \
-    --print-timeout 5m0s
+    --print-timeout 30m0s
 ```
 
 ## Pattern 5 — Parallel fan-out (research + image at once)
 
 ```bash
-agy -p "Research X..." --print-timeout 5m0s > /tmp/agy-research.md 2>&1 &
+agy -p "Research X..." --print-timeout 30m0s > /tmp/agy-research.md 2>&1 &
 P1=$!
-agy -p "Generate Y, save to /abs/path/hero.png" --dangerously-skip-permissions --print-timeout 5m0s > /tmp/agy-img.log 2>&1 &
+agy -p "Generate Y, save to /abs/path/hero.png" --dangerously-skip-permissions --print-timeout 30m0s > /tmp/agy-img.log 2>&1 &
 P2=$!
 wait "$P1" "$P2"
 ```

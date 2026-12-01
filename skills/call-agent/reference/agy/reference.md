@@ -7,7 +7,7 @@ Verified against `agy --help` v1.0.2.
 | Flag | Purpose | Notes |
 |---|---|---|
 | `-p`, `--print`, `--prompt` | Single non-interactive prompt | Always set |
-| `--print-timeout DUR` | Wait limit for `-p` | Default 5m. Use `3m0s` / `5m0s` / `10m0s` |
+| `--print-timeout DUR` | Wait limit for `-p` | Always pass `30m0s` or more (agy 1.5.21 itself defaults to `0s`, which waits until the turn completes) |
 | `--dangerously-skip-permissions` | Auto-approve tool calls | Required for image-gen file writes |
 | `--add-dir PATH` | Workspace dir (repeatable) | Use for cross-repo context |
 | `-c`, `--continue` | Resume most recent conversation | Pair with `-p` |
